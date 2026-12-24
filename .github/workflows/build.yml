@@ -373,4 +373,22 @@ jobs:
               return "Mensagem para $nome pronta. Confira e toque em enviar"
             }
 
-   
+            private fun instagram(acao: AcaoService, quem: String, texto: String): String {
+              val user = quem.lowercase()
+                .replace(Regex("\\s+(no|pelo)\\s+(instagram|insta)$"), "")
+                .replace("arroba", "").replace("underline", "_").replace("ponto", ".")
+                .filter { it.isLetterOrDigit() || it == '_' || it == '.' }
+              ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("msg", texto))
+              acao.iniciar(Intent(Intent.ACTION_VIEW, Uri.parse("https://ig.me/m/$user")))
+              return "Texto copiado. Confira o usuário, cole e envie"
+            }
+          }
+          EOF
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SHEREX_AI.apk
+          gh release create "v$GITHUB_RUN_NUMBER" SHEREX_AI.apk --repo "$GITHUB_REPOSITORY" --title "SHEREX AI $GITHUB_RUN_NUMBER" --notes "APK pronto"
