@@ -32,7 +32,7 @@ jobs:
           android {
             namespace 'ai.sherex'
             compileSdk 35
-            defaultConfig { applicationId 'ai.sherex'; minSdk 35; targetSdk 35; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'ai.sherex'; minSdk 35; targetSdk 35; versionCode 2; versionName '2.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -43,7 +43,10 @@ jobs:
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.CALL_PHONE"/>
             <queries>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
               <intent><action android:name="android.speech.RecognitionService"/></intent>
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               <package android:name="com.whatsapp"/>
@@ -120,7 +123,7 @@ jobs:
               tela.addView(texto("SHEREX AI", 34f))
               tela.addView(mic, LinearLayout.LayoutParams(420, 420))
               tela.addView(status)
-              tela.addView(texto("Diga: Sherex, tira print\nSherex, abre WhatsApp / Instagram / câmera", 15f))
+              tela.addView(texto("Sherex, tira print\nSherex, abre [nome do app ou jogo]\nSherex, toca [música]\nSherex, liga para [contato]\nSherex, manda mensagem para [contato] dizendo [texto]\nSherex, manda mensagem no Instagram para [usuário] dizendo [texto]", 15f))
               tela.addView(Button(this).apply {
                 text = "Permitir print (Acessibilidade)"
                 setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -129,7 +132,8 @@ jobs:
               pulso = ObjectAnimator.ofFloat(mic, "alpha", 1f, 0.4f).apply {
                 duration = 700; repeatCount = -1; repeatMode = ObjectAnimator.REVERSE
               }
-              requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1)
+              requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS,
+                Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE), 1)
             }
 
             override fun onResume() { super.onResume(); atualizar(VozService.ativo) }
@@ -163,6 +167,7 @@ jobs:
           class VozService : Service(), RecognitionListener {
             companion object { var ativo = false }
             private var rec: SpeechRecognizer? = null
+            private val comandos by lazy { Comandos(this) }
             private lateinit var tts: TextToSpeech
             private val h = Handler(Looper.getMainLooper())
             private val nome = Regex("\\b(sh?erex|xerex|cherex|sherek|shrek|xerox|che rex)\\b")
@@ -205,17 +210,16 @@ jobs:
 
             override fun onResults(r: Bundle?) {
               val frase = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.map { it.lowercase() }?.firstOrNull { nome.containsMatchIn(it) }
+                ?.firstOrNull { nome.containsMatchIn(it.lowercase()) }
               if (frase == null) { escutar(300); return }
               val acao = AcaoService.atual
-              when {
-                acao == null -> falar("Ative o Sherex na acessibilidade")
-                "print" in frase || "captura" in frase -> acao.print { ok -> falar(if (ok) "Print salvo na galeria" else "Não consegui tirar o print") }
-                "whats" in frase || "zap" in frase -> falar(acao.abrir("com.whatsapp", "com.whatsapp.w4b"))
-                "insta" in frase -> falar(acao.abrir("com.instagram.android"))
-                "câmera" in frase || "camera" in frase -> falar(acao.camera())
-                else -> falar("Ainda não sei fazer isso")
-              }
+              if (acao == null) { falar("Ative o Sherex na acessibilidade"); return }
+              val achado = nome.find(frase.lowercase())!!
+              val cmd = frase.substring(achado.range.last + 1).trim(' ', ',', '.', '!')
+              val c = cmd.lowercase()
+              if ("print" in c && "mensagem" !in c) {
+                acao.print { ok -> falar(if (ok) "Print salvo na galeria" else "Não consegui tirar o print") }
+              } else falar(comandos.executar(acao, cmd))
             }
 
             override fun onError(e: Int) { escutar(1500) }
@@ -251,7 +255,7 @@ jobs:
             override fun onInterrupt() {}
             override fun onDestroy() { atual = null; super.onDestroy() }
 
-            private fun iniciar(i: Intent): String = try {
+            fun iniciar(i: Intent): String = try {
               startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Abrindo"
             } catch (e: Exception) { "Não consegui abrir" }
 
@@ -282,11 +286,91 @@ jobs:
             }
           }
           EOF
-      - name: Compilar
-        run: gradle assembleDebug --no-daemon
-      - name: Publicar o APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk SHEREX_AI.apk
-          gh release create "v$GITHUB_RUN_NUMBER" SHEREX_AI.apk --repo "$GITHUB_REPOSITORY" --title "SHEREX AI $GITHUB_RUN_NUMBER" --notes "APK pronto"
+          cat > $P/java/ai/sherex/Comandos.kt <<'EOF'
+          package ai.sherex
+          import android.Manifest
+          import android.app.SearchManager
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.provider.ContactsContract.CommonDataKinds.Phone
+          import android.provider.MediaStore
+          import java.text.Normalizer
+
+          class Comandos(private val ctx: Context) {
+            private var pendente: (() -> String)? = null
+            private var prazo = 0L
+            private val i = RegexOption.IGNORE_CASE
+            private val msg = Regex("^(?:manda|mandar|mande|envia|enviar|envie)\\s+(?:uma\\s+)?mensagem\\s+(.*?)(?:para|pra|pro)\\s+(?:o\\s+|a\\s+)?(.+?)\\s+(?:dizendo|falando)\\s+(.+)$", i)
+            private val liga = Regex("^(?:liga|ligar|ligue)\\s+(?:para|pra|pro)\\s+(?:o\\s+|a\\s+)?(.+)$", i)
+            private val toca = Regex("^(?:toca|tocar|toque|coloca|colocar|coloque|bota)\\s+(?:a\\s+|uma\\s+)?(?:música\\s*)?(.*)$", i)
+            private val abre = Regex("^(?:abre|abrir|abra)\\s+(?:o\\s+|a\\s+)?(?:(?:jogo|aplicativo|app)\\s+)?(.+)$", i)
+
+            private fun limpo(t: String) = Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)
+              .replace(Regex("[^a-z0-9]"), "")
+
+            fun executar(acao: AcaoService, cmd: String): String {
+              val c = limpo(cmd)
+              if (c == "confirmar" || c == "confirma") {
+                val p = pendente; pendente = null
+                return if (p != null && System.currentTimeMillis() < prazo) p() else "Nada para confirmar"
+              }
+              pendente = null
+              msg.find(cmd)?.let {
+                val (app, quem, texto) = it.destructured
+                return if ("insta" in "$app $quem".lowercase()) instagram(acao, quem, texto) else whatsapp(acao, quem.replace(Regex("\\s+(no|pelo)\\s+(whatsapp|whats|zap)$", i), ""), texto)
+              }
+              liga.find(cmd)?.let {
+                val (nome, numero) = contato(it.groupValues[1]) ?: return "Não achei um único contato com esse nome"
+                pendente = { acao.iniciar(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", numero, null))); "Ligando" }
+                prazo = System.currentTimeMillis() + 30000
+                return "Ligar para $nome? Diga Sherex confirmar"
+              }
+              toca.find(cmd)?.let {
+                return acao.iniciar(Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+                  .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                  .putExtra(SearchManager.QUERY, it.groupValues[1]))
+              }
+              abre.find(cmd)?.let { return abrirApp(acao, it.groupValues[1]) }
+              return "Ainda não sei fazer isso"
+            }
+
+            private fun abrirApp(acao: AcaoService, pedido: String): String {
+              var alvo = limpo(pedido)
+              if (alvo == "camera") return acao.camera()
+              if (alvo == "zap") alvo = "whatsapp"
+              if (alvo == "insta") alvo = "instagram"
+              if (alvo.isEmpty()) return "Qual aplicativo?"
+              val pm = ctx.packageManager
+              val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { limpo(it.loadLabel(pm).toString()) to it.activityInfo.packageName }
+              val app = apps.firstOrNull { it.first == alvo } ?: apps.firstOrNull { alvo in it.first }
+                ?: return "Não achei esse aplicativo"
+              return acao.abrir(app.second)
+            }
+
+            private fun contato(pedido: String): Pair<String, String>? {
+              if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+              val alvo = limpo(pedido)
+              if (alvo.isEmpty()) return null
+              val todos = mutableListOf<Pair<String, String>>()
+              ctx.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null)?.use {
+                while (it.moveToNext()) todos.add((it.getString(0) ?: "") to (it.getString(1) ?: ""))
+              }
+              val exatos = todos.filter { limpo(it.first) == alvo }
+              val lista = exatos.ifEmpty { todos.filter { alvo in limpo(it.first) } }
+              return if (lista.map { it.first }.distinct().size == 1) lista.first() else null
+            }
+
+            private fun whatsapp(acao: AcaoService, quem: String, texto: String): String {
+              val (nome, numero) = contato(quem) ?: return "Não achei um único contato com esse nome"
+              var n = numero.filter { it.isDigit() }
+              if (!numero.trim().startsWith("+")) {
+                n = n.trimStart('0')
+                if (n.length == 10 || n.length == 11) n = "55$n"
+              }
+              acao.iniciar(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$n?text=${Uri.encode(texto)}")))
+              return "Mensagem para $nome pronta. Confira e toque em enviar"
+            }
+
+   
