@@ -1,0 +1,292 @@
+name: Gerar APK SHEREX AI
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Criar o projeto
+        run: |
+          P=app/src/main
+          mkdir -p $P/java/ai/sherex $P/res/xml $P/res/drawable
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.7.3' apply false
+            id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+          android {
+            namespace 'ai.sherex'
+            compileSdk 35
+            defaultConfig { applicationId 'ai.sherex'; minSdk 35; targetSdk 35; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = '17' }
+          }
+          EOF
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <package android:name="com.whatsapp"/>
+              <package android:name="com.whatsapp.w4b"/>
+              <package android:name="com.instagram.android"/>
+            </queries>
+            <application android:label="SHEREX AI" android:icon="@drawable/icone">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".VozService" android:foregroundServiceType="microphone" android:exported="false"/>
+              <service android:name=".AcaoService" android:exported="true"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/acao"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > $P/res/xml/acao.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canTakeScreenshot="true"/>
+          EOF
+          cat > $P/res/drawable/icone.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#000000" android:pathData="M0,0h108v108h-108z"/>
+            <path android:strokeColor="#00B7FF" android:strokeWidth="4" android:pathData="M54,14a40,40 0 1,1 -0.1,0z"/>
+            <path android:strokeColor="#00E5FF" android:strokeWidth="9" android:strokeLineCap="round"
+                android:pathData="M68,38C58,30 40,33 41,44C42,55 67,52 68,65C69,77 50,81 39,71"/>
+          </vector>
+          EOF
+          cat > $P/java/ai/sherex/MainActivity.kt <<'EOF'
+          package ai.sherex
+          import android.Manifest
+          import android.animation.ObjectAnimator
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.*
+
+          class MainActivity : Activity() {
+            private val azul = Color.parseColor("#00D4FF")
+            private lateinit var status: TextView
+            private lateinit var pulso: ObjectAnimator
+
+            override fun onCreate(b: Bundle?) {
+              super.onCreate(b)
+              val tela = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                setBackgroundColor(Color.BLACK); setPadding(48, 48, 48, 48)
+              }
+              fun texto(t: String, s: Float) = TextView(this).apply {
+                text = t; textSize = s; setTextColor(azul); gravity = Gravity.CENTER; setPadding(0, 24, 0, 24)
+              }
+              val mic = Button(this).apply {
+                text = "🎙"; textSize = 48f
+                background = GradientDrawable().apply {
+                  shape = GradientDrawable.OVAL; setColor(Color.parseColor("#001A33")); setStroke(10, azul)
+                }
+                setOnClickListener { alternar() }
+              }
+              status = texto("", 18f)
+              tela.addView(texto("SHEREX AI", 34f))
+              tela.addView(mic, LinearLayout.LayoutParams(420, 420))
+              tela.addView(status)
+              tela.addView(texto("Diga: Sherex, tira print\nSherex, abre WhatsApp / Instagram / câmera", 15f))
+              tela.addView(Button(this).apply {
+                text = "Permitir print (Acessibilidade)"
+                setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+              })
+              setContentView(tela)
+              pulso = ObjectAnimator.ofFloat(mic, "alpha", 1f, 0.4f).apply {
+                duration = 700; repeatCount = -1; repeatMode = ObjectAnimator.REVERSE
+              }
+              requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1)
+            }
+
+            override fun onResume() { super.onResume(); atualizar(VozService.ativo) }
+
+            private fun alternar() {
+              if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                status.text = "Libere o microfone nas configurações do app"; return
+              }
+              val ligar = !VozService.ativo
+              val i = Intent(this, VozService::class.java)
+              if (ligar) startForegroundService(i) else stopService(i)
+              atualizar(ligar)
+            }
+
+            private fun atualizar(on: Boolean) {
+              status.text = if (on) "● ASSISTENTE ATIVO" else "Toque no microfone para ativar"
+              if (on) { if (!pulso.isStarted) pulso.start() } else pulso.cancel()
+            }
+          }
+          EOF
+          cat > $P/java/ai/sherex/VozService.kt <<'EOF'
+          package ai.sherex
+          import android.app.*
+          import android.content.Intent
+          import android.os.*
+          import android.speech.*
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import java.util.Locale
+
+          class VozService : Service(), RecognitionListener {
+            companion object { var ativo = false }
+            private var rec: SpeechRecognizer? = null
+            private lateinit var tts: TextToSpeech
+            private val h = Handler(Looper.getMainLooper())
+            private val nome = Regex("\\b(sh?erex|xerex|cherex|sherek|shrek|xerox|che rex)\\b")
+            private val ouvir = Runnable {
+              rec?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR"))
+            }
+
+            override fun onBind(i: Intent?): IBinder? = null
+
+            override fun onCreate() {
+              super.onCreate()
+              ativo = true
+              val canal = NotificationChannel("voz", "Assistente", NotificationManager.IMPORTANCE_LOW)
+              getSystemService(NotificationManager::class.java).createNotificationChannel(canal)
+              val abrir = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+              startForeground(1, Notification.Builder(this, "voz").setSmallIcon(R.drawable.icone)
+                .setContentTitle("SHEREX AI ativo").setContentText("Toque para desativar no app")
+                .setContentIntent(abrir).build())
+              tts = TextToSpeech(this) { tts.language = Locale("pt", "BR") }
+              tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { escutar(300) }
+                @Deprecated("antigo") override fun onError(id: String?) { escutar(300) }
+              })
+              rec = SpeechRecognizer.createSpeechRecognizer(this).also { it.setRecognitionListener(this) }
+              escutar(300)
+            }
+
+            private fun escutar(ms: Long) {
+              if (!ativo) return
+              h.removeCallbacks(ouvir); h.postDelayed(ouvir, ms)
+            }
+
+            private fun falar(t: String) {
+              h.removeCallbacks(ouvir)
+              if (tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "f") != TextToSpeech.SUCCESS) escutar(1000)
+            }
+
+            override fun onResults(r: Bundle?) {
+              val frase = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.map { it.lowercase() }?.firstOrNull { nome.containsMatchIn(it) }
+              if (frase == null) { escutar(300); return }
+              val acao = AcaoService.atual
+              when {
+                acao == null -> falar("Ative o Sherex na acessibilidade")
+                "print" in frase || "captura" in frase -> acao.print { ok -> falar(if (ok) "Print salvo na galeria" else "Não consegui tirar o print") }
+                "whats" in frase || "zap" in frase -> falar(acao.abrir("com.whatsapp", "com.whatsapp.w4b"))
+                "insta" in frase -> falar(acao.abrir("com.instagram.android"))
+                "câmera" in frase || "camera" in frase -> falar(acao.camera())
+                else -> falar("Ainda não sei fazer isso")
+              }
+            }
+
+            override fun onError(e: Int) { escutar(1500) }
+            override fun onReadyForSpeech(p: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(p: Bundle?) {}
+            override fun onEvent(t: Int, p: Bundle?) {}
+
+            override fun onDestroy() {
+              ativo = false
+              h.removeCallbacks(ouvir); rec?.destroy(); tts.shutdown()
+              super.onDestroy()
+            }
+          }
+          EOF
+          cat > $P/java/ai/sherex/AcaoService.kt <<'EOF'
+          package ai.sherex
+          import android.accessibilityservice.AccessibilityService
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.provider.MediaStore
+          import android.view.Display
+          import android.view.accessibility.AccessibilityEvent
+
+          class AcaoService : AccessibilityService() {
+            companion object { var atual: AcaoService? = null }
+            override fun onServiceConnected() { atual = this }
+            override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+            override fun onInterrupt() {}
+            override fun onDestroy() { atual = null; super.onDestroy() }
+
+            private fun iniciar(i: Intent): String = try {
+              startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "Abrindo"
+            } catch (e: Exception) { "Não consegui abrir" }
+
+            fun abrir(vararg pacotes: String): String {
+              val i = pacotes.firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
+              return if (i == null) "Aplicativo não instalado" else iniciar(i)
+            }
+
+            fun camera() = iniciar(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+
+            fun print(fim: (Boolean) -> Unit) {
+              takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(s: ScreenshotResult) {
+                  val ok = try {
+                    val img = Bitmap.wrapHardwareBuffer(s.hardwareBuffer, s.colorSpace)!!
+                    val v = ContentValues().apply {
+                      put(MediaStore.Images.Media.DISPLAY_NAME, "sherex_${System.currentTimeMillis()}.png")
+                      put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                      put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Sherex")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+                    contentResolver.openOutputStream(uri)!!.use { img.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                  } catch (e: Exception) { false } finally { s.hardwareBuffer.close() }
+                  fim(ok)
+                }
+                override fun onFailure(c: Int) { fim(false) }
+              })
+            }
+          }
+          EOF
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SHEREX_AI.apk
+          gh release create "v$GITHUB_RUN_NUMBER" SHEREX_AI.apk --repo "$GITHUB_REPOSITORY" --title "SHEREX AI $GITHUB_RUN_NUMBER" --notes "APK pronto"
